@@ -3,9 +3,10 @@
 Environment:
     MEVO_TEST_DB=1                 enable the integration tests
     MEVO_DB_HOST / _PORT / _USER / _PASSWORD   server login (default 127.0.0.1:3306 mangos/mangos)
-    MEVO_DB_REPO_0, _1, _2         local copies of mangoszero/database, mangosone/database and
-                                   mangostwo/database (default: cloned into ./migrate)
-    MEVO_WORLD_0, _1, _2           world databases (default mangos0, mangos1, mangos2; only read)
+    MEVO_DB_REPO_0 .. _4           local copies of mangoszero/database .. mangosfour/database
+                                   (default: cloned into ./migrate); a step's test is skipped
+                                   unless the repos it needs are given
+    MEVO_WORLD_0 .. _4             world databases (default mangos0 .. mangos4; only read)
     MEVO_MYSQL_BIN                 folder with mysql/mysqldump if they are not on PATH
     MEVO_KEEP=1                    keep the test databases for inspection
 

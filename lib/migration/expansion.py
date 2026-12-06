@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import time
 from collections import Counter, defaultdict
-from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
+from dataclasses import dataclass
+from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from ..db import q, query
 from ..engine import SKIP, Context, Rule, Step
@@ -36,6 +37,8 @@ MAIL_DAYS = 30
 #: (ObjectMgr::ReturnOrDeleteOldMails), so the letters wait longer for players to come back.
 LETTER_DAYS = 90
 LETTER_MAX_ITEMS = 30
+#: items one mail can carry (MAX_MAIL_ITEMS, WorldHandlers/Mail.h of M2-M4)
+MAIL_MAX_ITEMS = 12
 
 FRESH_WORLD = "refers to spawns, events or instances of the old world database; the new realm starts fresh"
 ALREADY_MISSING = "already missing in the source database"
@@ -52,6 +55,15 @@ class Mail(NamedTuple):
     money: int
     days: int
     note: str                    # for the report
+    items: Tuple[Tuple[int, int], ...] = ()     # (item guid, item template) attached
+
+
+@dataclass(frozen=True)
+class KeptRanks:
+    """Talents --keep-talents keeps for a core that stores them in character_talent."""
+    points: int                 # talent points the kept talents cost
+    ranks: Dict[int, int]       # talent id -> rank kept (1-based)
+    add: FrozenSet[int]         # spells the kept talents teach in the new core that the character lacks
 
 
 class ExpansionStep(Step):
@@ -65,11 +77,27 @@ class ExpansionStep(Step):
     #: columns the newest source database has; without them data would be lost (the source is
     #: older than the newest release of its core and must be updated first)
     required_columns: Dict[str, Tuple[str, ...]] = {"mail": ("body",)}
+    #: the target core keeps talents in character_spell (M0, M1); from M2 on they are in
+    #: character_talent, and the core deletes talent spells it finds in character_spell
+    talents_in_spells: bool = True
+    #: --keep-talents is offered (not when the talent trees were redesigned from scratch)
+    offers_keep_talents: bool = True
+    #: hunter pet talents are reset (the pet talent trees changed)
+    resets_pet_talents: bool = False
+    #: the source has a guild bank and skills the new client may lack (M1 and later)
+    carries_guild_bank: bool = False
+    #: the auction refund mail subject carries the auction id and count (M2 and later)
+    refund_subject_has_auction_id: bool = False
+    #: what the letter tells a character whose talents were reset
+    talent_reset_text: str = ("The talent trees have changed, so your talents were reset. Open your talent pane "
+                              "to choose them again.")
 
     def __init__(self):
         self.source: Core = CORES[self.source_version]
         self.target: Core = CORES[self.target_version]
         self.rules = self.shared_rules()
+        if self.carries_guild_bank:
+            self.rules.update(self.guild_bank_rules())
         self.rules.update(self.step_rules())
 
     def shared_rules(self) -> Dict[str, Rule]:
@@ -113,6 +141,13 @@ class ExpansionStep(Step):
             "mail_old": Rule(SKIP, leftover),
         }
 
+    def guild_bank_rules(self) -> Dict[str, Rule]:
+        return {
+            "guild_bank_item": Rule(transform=self.guild_bank_item),
+            "guild": Rule(transform=self.guild, converts={"BankMoney": "sell price of removed guild bank items added"}),
+            "character_skills": Rule(transform=self.character_skills),
+        }
+
     def step_rules(self) -> Dict[str, Rule]:
         """Rules special to this step; they replace shared rules of the same table."""
         return {}
@@ -147,6 +182,10 @@ class ExpansionStep(Step):
     def adjust_item(self, ctx: Context, row: dict, values: List[int]) -> None:
         """Last changes to a converted item (``values`` is the new layout) before it is written."""
 
+    def letter_money(self, ctx: Context, guid: int) -> int:
+        """Copper to attach to a character's letter besides the sell price of removed items."""
+        return 0
+
     def move_item(self, row: dict, ctx: Context) -> None:
         """Change ``bag`` and ``slot`` of a character_inventory row whose place changed."""
 
@@ -170,6 +209,11 @@ class ExpansionStep(Step):
         chars = query(conn, f"SELECT guid, class, level FROM {ctx.src('characters')}")
         st["class"] = {guid: cls for guid, cls, _ in chars}
         st["level"] = {guid: level for guid, _, level in chars}
+        if ctx.options.keep_talents and not self.offers_keep_talents:
+            problems.append(Problem(
+                "warning", f"--keep-talents is not available for this step: the talent trees of {self.expansion} "
+                           "were redesigned, so every talent is reset, as on retail"))
+        st["mailed_items"] = {}         # item guid -> why it is mailed to its owner
         problems += self.check_source(ctx)
 
         st["homebind"] = {row[0]: row[1:] for row in query(
@@ -181,12 +225,23 @@ class ExpansionStep(Step):
         st["spells"] = player_data.spell_changes(self.source.version, self.target.version)
         # a world database can add spells its client lacks (spell_template)
         st["custom_spells"] = {spell for (spell,) in _world_rows(ctx, ctx.world_db, "spell_template", ("id",))}
-        problems += self._plan_talents(ctx)
-        st["target_talents"] = set(player_data.TalentTrees(self.target.version).rank_of)
+        problems += self._plan_talents(ctx) if self.talents_in_spells else self._plan_talent_table(ctx)
+        st["target_talents"] = (set(player_data.TalentTrees(self.target.version).rank_of)
+                                if player_data.TalentTrees.exists(self.target.version) else set())
+        st["pet_talent_spells"] = self._pet_talent_spells() if self.resets_pet_talents else frozenset()
         targets = sorted(set(st["spells"].merged_ranks.values()))
         st["merged_have"] = {table: self._spell_owners(ctx, table, targets) for table in ("character_spell", "pet_spell")}
+        if self.carries_guild_bank:
+            problems += self._plan_guild_bank(ctx)
+            problems += self._check_skills(ctx)
         problems += self.prepare_step(ctx)
         return problems
+
+    def _pet_talent_spells(self) -> FrozenSet[int]:
+        spells = set(player_data.TalentTrees(self.source.version).pet_talents)
+        if player_data.TalentTrees.exists(self.target.version):
+            spells |= player_data.TalentTrees(self.target.version).pet_talents
+        return frozenset(spells)
 
     def _spell_owners(self, ctx: Context, table: str, spells: List[int]) -> Set[Tuple[int, int]]:
         """(guid, spell) rows of ``table`` among ``spells``."""
@@ -236,13 +291,12 @@ class ExpansionStep(Step):
                 outdated[guid] = version
                 values = upgraded
             self.inspect_item(ctx, guid, values)
-            entry = values[item_data.OBJECT_FIELD_ENTRY]
-            if values[item_data.ITEM_FIELD_STACK_COUNT] > 1:
-                stacked[guid] = (entry, values[item_data.ITEM_FIELD_STACK_COUNT])
+            entry = values[source.item_entry]
+            if values[source.item_stack] > 1:
+                stacked[guid] = (entry, values[source.item_stack])
             if entry not in world_items:
                 unknown[guid] = (entry, len(values) == source.bag_values,
-                                 owner or values[item_data.ITEM_FIELD_OWNER],
-                                 max(1, values[item_data.ITEM_FIELD_STACK_COUNT]))
+                                 owner or values[source.item_owner], max(1, values[source.item_stack]))
         cur.close()
 
         if outdated:
@@ -577,7 +631,86 @@ class ExpansionStep(Step):
                 st["follower_strip"][guid] = strip
         return self._kept_talents_summary(ctx)
 
-    def _talent_followers(self, ctx: Context, old: player_data.TalentTrees, new: player_data.TalentTrees,
+    def _plan_talent_table(self, ctx: Context) -> List[Problem]:
+        """Talents for a core that keeps them in character_talent, not character_spell (M2 on).
+
+        Such a core deletes every character_spell row that is one of its talent ranks (logging an
+        error, Player::_LoadSpells), and its talent reset only touches character_talent.  So the
+        migration takes every talent out of character_spell, together with what a character has
+        only because of a talent: the spells it taught and the trainer ranks that need it
+        (Mortal Strike rank 2 and up).  Otherwise those would stay as free spells.  With
+        --keep-talents (where offered), the old talents that still form legal trees go to
+        character_talent and keep what comes with them.  A target without talent data (MaNGOS
+        Four) only loses the old talents and what came with them.
+        """
+        st = ctx.state
+        old = player_data.TalentTrees(self.source.version)
+        new = (player_data.TalentTrees(self.target.version)
+               if player_data.TalentTrees.exists(self.target.version) else None)
+        old_by_class = old.spells_by_class()
+        new_ranks = set(new.rank_of) if new else set()
+        teaches = self._talent_teaches(ctx, new) if new else {}
+        follows, baseline = self._talent_followers(ctx, old, new, teaches)
+        st["baseline_talents"] = baseline
+        wanted = set(old.rank_of) | new_ranks | {f for by_spell in follows.values() for f in by_spell}
+        known = self._known_spells(ctx, wanted)
+        keep = ctx.options.keep_talents and self.offers_keep_talents and new is not None
+        kept_as_talent = f"talent kept: {self.target.name} stores talents in character_talent, not character_spell"
+
+        st["talent_points"] = {}        # guid -> talent points spent in the old trees
+        st["kept_talents"] = {}         # guid -> KeptRanks
+        st["talent_strip"] = {}         # guid -> {spell: why it leaves character_spell}
+        for guid, spells in known.items():
+            cls = st["class"].get(guid)
+            if cls is None:
+                continue
+            own = spells & old_by_class.get(cls, frozenset())
+            points = sum(old.learned(own, cls).values())
+            if points:
+                st["talent_points"][guid] = points
+            kept_spells: Set[int] = set()
+            if keep:
+                kept = new.legal(new.learned(own, cls))
+                kept_points = sum(kept.values())
+                if kept and kept_points <= player_data.talent_points_for_level(st["level"][guid]):
+                    kept_spells = {s for tid, rank in kept.items() for s in new.talents[tid].ranks[:rank]}
+                    add = {t for s in kept_spells for t in teaches.get(s, ())} - spells
+                    st["kept_talents"][guid] = KeptRanks(kept_points, kept, frozenset(add))
+
+            strip: Dict[int, str] = {}
+            for spell in spells & (own | new_ranks):
+                if spell in kept_spells:
+                    strip[spell] = kept_as_talent
+                elif spell in baseline:
+                    continue                # a normal spell in the new expansion (Blessing of Kings in WotLK, ...)
+                elif spell in own and spell not in new_ranks:
+                    strip[spell] = self.old_talent
+                elif spell in own:
+                    strip[spell] = (f"talent that does not fit the talent trees of {self.expansion} (its points are "
+                                    "refunded)" if guid in st["kept_talents"] else "talents are reset")
+                else:
+                    strip[spell] = (f"talent spell that {self.target.name} would delete at login (it keeps talents "
+                                    "in character_talent)")
+            # what comes with a talent of the character's class, and with a talent spell of another
+            # class (the new core deletes that too)
+            safe = kept_spells | baseline
+            self._strip_followers(spells, follows.get(cls, {}), safe, strip)
+            for spell in [s for s, why in strip.items() if why.startswith("talent spell that")]:
+                for follower in old.followers(spell) | (new.followers(spell) if new else set()):
+                    if follower in spells and follower not in strip:
+                        strip[follower] = CAME_WITH_TALENT
+            if strip:
+                st["talent_strip"][guid] = strip
+        if "character_talent" in ctx.source_schema:
+            # a source that keeps talents in character_talent (M2 on): points spent in the busier spec
+            for guid, points in query(ctx.source, f"SELECT guid, MAX(points) FROM (SELECT guid, spec, "
+                                                  f"SUM(current_rank + 1) AS points FROM {ctx.src('character_talent')} "
+                                                  "GROUP BY guid, spec) AS specs GROUP BY guid"):
+                if guid in st["class"] and points:
+                    st["talent_points"][guid] = max(int(points), st["talent_points"].get(guid, 0))
+        return self._kept_talents_summary(ctx)
+
+    def _talent_followers(self, ctx: Context, old: player_data.TalentTrees, new: Optional[player_data.TalentTrees],
                           teaches: Dict[int, Set[int]]) -> Tuple[Dict[int, Dict[int, Set[int]]], Set[int]]:
         """What comes with the talents of each class, and the old talents that became normal spells.
 
@@ -593,13 +726,15 @@ class ExpansionStep(Step):
         trainers = {spell for table in ("npc_trainer", "npc_trainer_template")
                     for (spell,) in _world_rows(ctx, ctx.world_db, table, ("spell",))}
         renamed = player_data.spell_changes(self.source.version, self.target.version).renamed
+        new_ranks = set(new.rank_of) if new else set()
         baseline = {spell for spell in old.rank_of
-                    if spell not in new.rank_of and spell in trainers and spell not in renamed}
+                    if spell not in new_ranks and spell in trainers and spell not in renamed}
         by_class: Dict[int, Dict[int, Set[int]]] = defaultdict(lambda: defaultdict(set))
-        for trees in (old, new):
+        for trees in (old, new) if new else (old,):
             for spell, (tid, _) in trees.rank_of.items():
-                followers = old.followers(spell) | new.followers(spell) | set(teaches.get(spell, ()))
-                for follower in followers - set(old.rank_of) - set(new.rank_of):
+                followers = (old.followers(spell) | (new.followers(spell) if new else set())
+                             | set(teaches.get(spell, ())))
+                for follower in followers - set(old.rank_of) - new_ranks:
                     by_class[trees.class_of(tid)][follower].add(spell)
         return by_class, baseline
 
@@ -645,12 +780,55 @@ class ExpansionStep(Step):
     def talent_drop_reason(self, ctx: Context, guid: int, spell: int) -> Optional[str]:
         """Why a character_spell row of a talent is left out, or None to keep it."""
         st = ctx.state
+        if not self.talents_in_spells:
+            return st["talent_strip"].get(guid, {}).get(spell)
         if spell in st["talents_to_remove"].get(st["class"].get(guid), ()) and spell not in st["baseline_talents"]:
             return self.old_talent
         kept = st["kept_talents"].get(guid)
         if kept and spell in kept.drop:
             return f"talent that does not fit the talent trees of {self.expansion} (its points are refunded)"
         return st["follower_strip"].get(guid, {}).get(spell)
+
+    def _plan_guild_bank(self, ctx: Context) -> List[Problem]:
+        """Removed items in a guild bank: their sell price goes to the guild bank's gold."""
+        st = ctx.state
+        st["guild_refund"] = Counter()
+        if "guild_bank_item" not in ctx.source_schema:
+            return []
+        gone = st["removed_item_entry"]
+        lost = st["lost_items"]
+        items = Counter()
+        for guildid, item in query(ctx.source, f"SELECT guildid, item_guid FROM {ctx.src('guild_bank_item')}"):
+            if item not in gone:
+                continue
+            entry, count, owner = gone[item]
+            # the guild gets the money, not a player who once owned the item
+            if lost.get(owner, {}).get(entry):
+                lost[owner][entry] -= min(count, lost[owner][entry])
+                if not lost[owner][entry]:
+                    del lost[owner][entry]
+                if not lost[owner]:
+                    del lost[owner]
+            st["guild_refund"][guildid] += st["item_info"].get(entry, ("", 0))[1] * count
+            items[guildid] += 1
+        if not items:
+            return []
+        money = sum(st["guild_refund"].values())
+        return [Problem("info", f"{sum(items.values())} removed items were in the bank of {len(items)} guilds; "
+                                f"their sell price ({money // 10000}g {money // 100 % 100}s {money % 100}c) is "
+                                "added to each guild bank's gold")]
+
+    def _check_skills(self, ctx: Context) -> List[Problem]:
+        known = player_data.client_skills(self.target.version)
+        gone = Counter(skill for (skill,) in query(ctx.source, f"SELECT skill FROM {ctx.src('character_skills')}")
+                       if skill not in known)
+        ctx.state["skills_gone"] = set(gone)
+        if not gone:
+            return []
+        listed = ", ".join(f"skill {skill} ({n}x)" for skill, n in gone.most_common(10))
+        return [Problem("info", f"{sum(gone.values())} character skills do not exist in {self.target.client} "
+                                f"({listed}); they are left out. {self.target.name} would skip them and log an "
+                                "error every time the character loads.")]
 
     def _spell_gone(self, ctx: Context, spell: int) -> bool:
         return spell in ctx.state["spells"].removed and spell not in ctx.state["custom_spells"]
@@ -729,13 +907,16 @@ class ExpansionStep(Step):
         converted, notes = self.convert_item(values)
         for note in notes:
             ctx.note(note)
+        target = self.target
         if row["guid"] in ctx.state["unstackable"]:
-            converted[item_data.ITEM_FIELD_STACK_COUNT] = 1
+            converted[target.item_stack] = 1
             ctx.note("stack count of an item that cannot stack set to 1")
-        entry = converted[item_data.OBJECT_FIELD_ENTRY]
+        entry = converted[target.item_entry]
         if entry in ctx.state["item_remap"]:
-            converted[item_data.OBJECT_FIELD_ENTRY] = ctx.state["item_remap"][entry]
-            ctx.note(f"renumbered item {entry} -> {converted[item_data.OBJECT_FIELD_ENTRY]}")
+            converted[target.item_entry] = ctx.state["item_remap"][entry]
+            ctx.note(f"renumbered item {entry} -> {converted[target.item_entry]}")
+        if row["guid"] in ctx.state["mailed_items"]:
+            converted[target.item_owner + 2:target.item_owner + 4] = [0, 0]     # ITEM_FIELD_CONTAINED
         self.adjust_item(ctx, row, converted)
         row["data"] = packed.dump(converted)
         return row
@@ -745,6 +926,9 @@ class ExpansionStep(Step):
         reason = removed.get(row["item"]) or ctx.state["orphans"]["character_inventory"].get(row["item"])
         if reason:
             return ctx.drop(reason, (row["guid"], row["item"]))
+        mailed = ctx.state["mailed_items"].get(row["item"])
+        if mailed:
+            return ctx.drop(f"mailed to its owner: {mailed}", (row["guid"], row["item"]))
         if row["bag"] and row["bag"] in removed:
             ctx.note(f"inside a removed bag: {self.target.name} mails it to the owner at login")
         self.move_item(row, ctx)
@@ -795,6 +979,8 @@ class ExpansionStep(Step):
         return self._carry_spell(row, ctx, "character_spell")
 
     def pet_spell(self, row: dict, ctx: Context):
+        if row["spell"] in ctx.state["pet_talent_spells"]:
+            return ctx.drop("pet talents are reset (the pet gets its talent points back)", (row["guid"], row["spell"]))
         return self._carry_spell(row, ctx, "pet_spell")
 
     def _carry_spell(self, row: dict, ctx: Context, table: str):
@@ -831,6 +1017,26 @@ class ExpansionStep(Step):
                 return ctx.drop(f"item does not exist in {ctx.world_db}", (row["guid"], row["button"]))
         return row
 
+    def guild_bank_item(self, row: dict, ctx: Context):
+        item = row["item_guid"]
+        reason = ctx.state["removed_items"].get(item) or ctx.state["orphans"]["guild_bank_item"].get(item)
+        if reason:
+            return ctx.drop(reason, (row["guildid"], row["TabId"], row["SlotId"]))
+        row["item_entry"] = self._entry(ctx, row["item_entry"])
+        return row
+
+    def guild(self, row: dict, ctx: Context):
+        refund = ctx.state["guild_refund"].get(row["guildid"])
+        if refund:
+            row["BankMoney"] = int(row["BankMoney"] or 0) + refund
+            ctx.note("sell price of removed guild bank items added to the guild bank")
+        return row
+
+    def character_skills(self, row: dict, ctx: Context):
+        if row["skill"] in ctx.state["skills_gone"]:
+            return ctx.drop(f"skill does not exist in {self.target.client}", (row["guid"], row["skill"]))
+        return row
+
     def corpse(self, row: dict, ctx: Context):
         if row["map"] not in self.source.open_world_maps or row["instance"]:
             return ctx.drop("corpse inside an instance that no longer exists", row["guid"])
@@ -840,27 +1046,63 @@ class ExpansionStep(Step):
 
     def finalize(self, ctx: Context) -> None:
         self.save_talents(ctx)
-        self._send(ctx, self._auction_refunds(ctx) + self._letters(ctx))
+        self._send(ctx, self._auction_refunds(ctx) + self._letters(ctx) + self._item_mails(ctx))
         self._copy_item_templates(ctx)
 
     def save_talents(self, ctx: Context) -> None:
-        """Spells the kept talents teach in the new core but did not teach in the old one."""
-        rows = [(guid, spell, 1, 0) for guid, kept in sorted(ctx.state["kept_talents"].items())
-                for spell in sorted(kept.add)]
-        if not rows:
+        """Talents --keep-talents kept, and spells they teach in the new core but did not teach in
+        the old one.  A core that stores talents in character_talent gets them there (spec 0,
+        the only spec until dual spec is bought)."""
+        kept = sorted(ctx.state["kept_talents"].items())
+        if not kept:
             return
         cur = ctx.target.cursor()
-        cur.executemany(f"INSERT INTO {ctx.dst('character_spell')} (guid, spell, active, disabled) "
-                        "VALUES (%s, %s, %s, %s)", rows)
+        if not self.talents_in_spells:
+            rows = [(guid, tid, rank - 1, 0) for guid, k in kept for tid, rank in sorted(k.ranks.items())]
+            cur.executemany(f"INSERT INTO {ctx.dst('character_talent')} (guid, talent_id, current_rank, spec) "
+                            "VALUES (%s, %s, %s, %s)", rows)
+            result = ctx.report.table("character_talent")
+            result.added += len(rows)
+            result.notes["talent kept by --keep-talents"] += len(rows)
+        spells = [(guid, spell, 1, 0) for guid, k in kept for spell in sorted(k.add)]
+        if spells:
+            cur.executemany(f"INSERT INTO {ctx.dst('character_spell')} (guid, spell, active, disabled) "
+                            "VALUES (%s, %s, %s, %s)", spells)
+            result = ctx.report.table("character_spell")
+            result.added += len(spells)
+            result.notes[f"spell taught by a kept talent in {self.target.name}"] += len(spells)
         cur.close()
-        result = ctx.report.table("character_spell")
-        result.added += len(rows)
-        result.notes[f"spell taught by a kept talent in {self.target.name}"] += len(rows)
 
     def refund_subject(self, auction_id: int, item_template: int, random_property: int, count: int) -> str:
         """Subject of the mail that returns a bid on a cancelled auction (the client builds the
         text from it; AuctionHouseHandler.cpp of the target core)."""
+        if self.refund_subject_has_auction_id:
+            return f"{item_template}:{random_property}:{AUCTION_CANCELLED_TO_BIDDER}:{auction_id}:{count}"
         return f"{item_template}:{random_property}:{AUCTION_CANCELLED_TO_BIDDER}"
+
+    def item_mail_text(self, ctx: Context, guid: int) -> Tuple[str, str]:
+        """Subject and body of the mail that brings a character the items in ``mailed_items``."""
+        return "Your items", "These items had no place in the new expansion, so they are attached to this letter."
+
+    def _item_mails(self, ctx: Context) -> List[Mail]:
+        """Items moved out of places the new core no longer has, mailed to their owners."""
+        mailed = ctx.state["mailed_items"]
+        if not mailed:
+            return []
+        per_owner: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
+        for chunk in _chunks(sorted(mailed)):
+            for owner, item, template in query(
+                    ctx.source, f"SELECT guid, item, item_template FROM {ctx.src('character_inventory')} "
+                                f"WHERE item IN ({', '.join(['%s'] * len(chunk))})", chunk):
+                per_owner[owner].append((item, self._entry(ctx, template)))
+        mails = []
+        for owner in sorted(per_owner):
+            items = sorted(per_owner[owner])
+            subject, body = self.item_mail_text(ctx, owner)
+            for start in range(0, len(items), MAIL_MAX_ITEMS):
+                mails.append(Mail(owner, MAIL_NORMAL, MAIL_STATIONERY_GM, 0, subject, body, 0, LETTER_DAYS,
+                                  "items mailed to their owner", tuple(items[start:start + MAIL_MAX_ITEMS])))
+        return mails
 
     def _auction_refunds(self, ctx: Context) -> List[Mail]:
         return [Mail(bidder, MAIL_AUCTION, MAIL_STATIONERY_AUCTION, house,
@@ -899,20 +1141,20 @@ class ExpansionStep(Step):
                                  f"{'were' if refunded != 1 else 'was'} refunded: open your talent pane to spend "
                                  f"{'them' if refunded != 1 else 'it'}.")
             elif spent:
-                parts.append("The talent trees have changed, so your talents were reset. Open your talent pane "
-                             "to choose them again.")
+                parts.append(self.talent_reset_text)
             parts += extra.get(guid, [])
-            money = 0
+            refund = 0
             lines = []
             for entry, count in sorted(st["lost_items"].get(guid, {}).items(),
                                        key=lambda item: self._item_name(ctx, item[0])):
-                money += st["item_info"].get(entry, ("", 0))[1] * count
+                refund += st["item_info"].get(entry, ("", 0))[1] * count
                 lines.append(f"- {self._item_name(ctx, entry)}" + (f" x{count}" if count > 1 else ""))
+            money = refund + self.letter_money(ctx, guid)
             if lines:
                 if len(lines) > LETTER_MAX_ITEMS:
                     lines = lines[:LETTER_MAX_ITEMS] + [f"- and {len(lines) - LETTER_MAX_ITEMS} more"]
                 head = "These items no longer exist and were removed"
-                head += ". Their sell price is attached to this letter:" if money else ":"
+                head += ". Their sell price is attached to this letter:" if refund else ":"
                 parts.append("\n".join([head] + lines))
             if parts:
                 body = f"Welcome to {expansion}!\n\n" + "\n\n".join(parts)
@@ -931,15 +1173,22 @@ class ExpansionStep(Step):
                     f"(SELECT COALESCE(MAX(mail_id), 0) FROM {ctx.dst('mail_items')}))")
         next_id = int(cur.fetchone()[0]) + 1
         now = int(time.time())
-        rows = []
+        rows, attached = [], []
         for offset, m in enumerate(mails):
             rows.append((next_id + offset, m.message_type, m.stationery, 0, m.sender, m.receiver, m.subject, m.body,
-                         0, now + m.days * 86400, now, m.money, 0, 0))
+                         1 if m.items else 0, now + m.days * 86400, now, m.money, 0, 0))
+            attached += [(next_id + offset, item, template, m.receiver) for item, template in m.items]
             ctx.note(m.note)
         cur.executemany(
             f"INSERT INTO {ctx.dst('mail')} (id, messageType, stationery, mailTemplateId, sender, receiver, "
             "subject, body, has_items, expire_time, deliver_time, money, cod, checked) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)", rows)
+        if attached:
+            cur.executemany(f"INSERT INTO {ctx.dst('mail_items')} (mail_id, item_guid, item_template, receiver) "
+                            "VALUES (%s, %s, %s, %s)", attached)
+            result = ctx.report.table("mail_items")
+            result.added += len(attached)
+            result.notes["item mailed to its owner"] += len(attached)
         cur.close()
         ctx.report.table("mail").added += len(rows)
         ctx.table = ""

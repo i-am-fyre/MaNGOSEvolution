@@ -30,3 +30,14 @@ def test_resize_reports_non_zero_values_that_are_cut_off():
     text, lost = packed.resize("1 2 0 3 ", 2)
     assert text == "1 2 "
     assert lost == [3]
+
+
+def test_words_to_bytes_keeps_every_bit_in_place():
+    # node 25 (bit 25 of word 0) is bit 1 of byte 3; node 33 is bit 1 of byte 4
+    text, lost = packed.words_to_bytes(f"{(1 << 25) | 1} 2 ", 10)
+    assert packed.parse(text) == [1, 0, 0, 2, 2, 0, 0, 0, 0, 0] and lost == []
+
+
+def test_words_to_bytes_reports_bytes_that_are_cut_off():
+    text, lost = packed.words_to_bytes("0 4278190080 ", 5)          # 0xFF000000: byte 7
+    assert packed.parse(text) == [0, 0, 0, 0, 0] and lost == [255]

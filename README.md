@@ -10,7 +10,7 @@
   </a>
 </p>
 
-MaNGOS Evolution moves your players to the next expansion. It migrates a MaNGOS character database to the next core, for example from MaNGOS Zero (1.12.1) to MaNGOS One (2.4.3), or straight on to MaNGOS Two (3.3.5a). Characters, items, guilds, mail and auctions carry over, the way they did on retail when an expansion launched. Your community keeps its progress instead of starting over.
+MaNGOS Evolution moves your players to the next expansion. It migrates a MaNGOS character database to the next core, for example from MaNGOS Zero (1.12.1) to MaNGOS One (2.4.3), or straight on through MaNGOS Two (3.3.5a) and MaNGOS Three (4.3.4) to MaNGOS Four (5.4.8). Characters, items, guilds, mail and auctions carry over, the way they did on retail when an expansion launched. Your community keeps its progress instead of starting over.
 
 > [!WARNING]
 > **MaNGOS Evolution is highly experimental, every step of it.** That includes the steps marked "works" below. They have been tested against the official database schemas and a handful of real databases, but not yet on live servers with real players. Always migrate a copy, keep your own backups, and log in with a few characters before you open the new realm.
@@ -21,8 +21,8 @@ MaNGOS Evolution moves your players to the next expansion. It migrates a MaNGOS 
 | --- | --- |
 | M0 (1.12.1) to M1 (2.4.3) | **Experimental, works.** Tested against the official schemas and a real 900-character database. It still needs in-game testing on a MaNGOS One server. |
 | M1 (2.4.3) to M2 (3.3.5a) | **Experimental, works.** Tested against the official schemas, the same 900 characters after their move to M1, and two community databases. It still needs in-game testing on a MaNGOS Two server. |
-| M2 (3.3.5a) to M3 (4.3.4) | Not yet (`lib/migration/m2tom3.py`). |
-| M3 (4.3.4) to M4 (5.4.8) | Not yet (`lib/migration/m3tom4.py`). |
+| M2 (3.3.5a) to M3 (4.3.4) | **Experimental, works.** Tested against the official schemas, the same 900 characters after their move to M2, a copy with tokens, honor, talents, glyphs and keys added, and the chain from M0. It still needs in-game testing on a MaNGOS Three server. |
+| M3 (4.3.4) to M4 (5.4.8) | **Experimental, limited.** MaNGOS Four itself is in an early stage, and some things cannot be carried over yet, talents among them. [Read the MaNGOS Four section](#mangos-four-m3-to-m4-read-this-first) before you use it. Tested against the official schemas, a 905-character MaNGOS Three database and the chain from M0. It has not been tested in game. |
 
 # How it works :gear:
 
@@ -35,7 +35,7 @@ MaNGOS Evolution moves your players to the next expansion. It migrates a MaNGOS 
 
 Copying tables is not enough on its own. Items, explored zones and other data are stored as packed number lists whose layout changes every expansion. The new core deletes an item whose data has the wrong length the first time its owner logs in. This tool rewrites each of those lists into the new core's layout.
 
-To skip an expansion, name both ends (`--from 0 --to 2`). The steps run one after the other, and the database in between (`<target>_m1`) stays for inspection.
+To skip an expansion, name both ends (`--from 0 --to 3`). The steps run one after the other, and the databases in between (`<target>_m1`, `<target>_m2`) stay for inspection.
 
 ## What happens to your players' data (M0 to M1)
 
@@ -87,6 +87,56 @@ To skip an expansion, name both ends (`--from 0 --to 2`). The steps run one afte
 - Playerbot tables MaNGOS Two has no place for (custom strategies, guild names and tasks). Bot characters carry over as ordinary characters, and MaNGOS Two keeps its own bot name list. The source database keeps everything for a later playerbot port.
 
 **Players are told** in a "Welcome to Wrath of the Lich King" letter, the same way as for M0 to M1.
+
+## What happens to your players' data (M2 to M3)
+
+**Carried over:** everything listed for M1 to M2, plus the guild bank, achievements, equipment sets and calendar. Gold columns become 64-bit in Cataclysm, so nothing is cut off.
+
+**Converted, the way retail did it in patch 4.0.1:**
+- Item data is rewritten to the 4.3.4 layout. Random-property enchantments go to the slots MaNGOS Three itself uses: slots 11 to 13 for "of the Bear" items, 10 to 12 for random suffixes.
+- **Currencies.** Badges, emblems and marks of honor leave the bags and become currencies (`character_currencies`). The rates are retail's, from [warcraft.wiki.gg](https://warcraft.wiki.gg/wiki/Patch_4.0.1):
+  - **Justice Points:** 11.58 per Emblem of Triumph or Emblem of Frost.
+  - **Honor Points:** the old honor points ×0.024, arena points ×0.85, battleground marks ×2.976, Wintergrasp marks ×19.08, Stone Keeper's Shards ×1.6 and Venture Coins ×3.
+  - **Gold:** 1g 83s 30c per Badge of Justice and 5g 50s per Emblem of Heroism, Valor or Conquest, by letter.
+  - **Above the cap:** both point currencies stop at 4,000. The rest is paid in gold, at 47s 50c per Justice Point and 35s per Honor Point (retail's later 4.0.3 rule).
+  - **Unchanged:** Champion's Seals and the Dalaran Jewelcrafter's and cooking tokens become the same currency in MaNGOS Three.
+- **Keys.** MaNGOS Three has no keyring and no currency tab. It would never load an item left there, so keys, and tokens without a conversion, are mailed to their owners.
+- Titles, explored zones and flight paths get the Cataclysm format.
+- **Spell ranks.** Cataclysm kept only the first rank of most spells. Every character keeps the spell, as that rank, on action bars too.
+
+**Reset, like an expansion launch:**
+- **Talents.** The trees were redesigned, so every talent is reset, and `--keep-talents` is not offered for this step. Hunter pet talents are reset as well. Spells that came only with a talent are removed with it.
+- **Glyphs.** Cataclysm brought prime, major and minor glyphs, so glyphs are removed. Players choose them again in their talent pane.
+- Lockouts, respawns, buffs and cooldowns, as before.
+
+**Left out, and listed in the report:**
+- Skills Cataclysm removed (Lockpicking became a spell), and spells Cataclysm removed.
+- Arena team charters: MaNGOS Three only has guild charters. The charter items stay.
+- The daily random battleground bonus, and battleground statistics MaNGOS Three has no table for.
+
+**Players are told** in a "Welcome to Cataclysm" letter how much Justice and Honor they got. The gold is attached, and the letter also covers the talent and glyph reset and any removed items.
+
+## MaNGOS Four (M3 to M4): read this first
+
+> [!CAUTION]
+> **MaNGOS Four is in an early stage of development, and so is this step.** The core cannot load some character data yet, so this migration leaves that data out. Your players will notice. This step converts what MaNGOS Four can use today, and we expect to revisit it as MaNGOS Four improves. Don't open a MaNGOS Four realm to players without testing it yourself first.
+
+What MaNGOS Four cannot take yet (as of its code and database in late 2026), and what happens instead:
+
+| Limitation | What the migration does |
+| --- | --- |
+| **No talents or specializations.** MaNGOS Four does not load talent data and has no specializations. It would delete every saved talent at login. | Every talent is left out (`character_talent`), and so are the spells that came only with a talent. Players cannot choose talents on MaNGOS Four until the core supports them. The spells a Cataclysm talent tree gave (Mortal Strike for Arms, and so on) are kept, because MaNGOS Four could not give them back. |
+| **Items hold 13 enchantment slots, not 15.** MaNGOS Four's own code still expects 15, so its slots 13 and 14 overlap the random-property and durability fields. | The third stat of an "of the Bear" item, or the fourth of a random suffix, has nowhere to go and is left out (the report counts them). The core also reads those overlapping fields as enchantments, for every item, including the ones it creates itself. That is a core bug the migration cannot fix. |
+| **No playerbots.** MaNGOS Four has no playerbot code. | Bot characters carry over as ordinary characters. The playerbot tables MaNGOS Four lacks are left out and stay in your MaNGOS Three database. |
+| **Not tested in game.** | Nobody has logged in to a migrated character on MaNGOS Four yet. Please tell us what you find. |
+
+What changes the way retail did it in patch 5.0.4:
+- **Currencies.** Valor Points become Justice Points and Conquest Points become Honor Points, one for one. The wiki gives no ratio, and both are point currencies. Above 4,000, the rest is paid in gold (47s per Justice Point, as in 5.0.5, and 35s per Honor Point). Chef's Awards become Epicurean's Awards.
+- **Resets.** Glyphs are reset (prime glyphs were removed). Hunter pet talents are reset, since pets got specializations instead.
+- **Removed skills and spells.** The talent-tree skill lines (Arms, Combat, Protection and others) and spells Mists of Pandaria removed are left out.
+- Item data gets the 5.4.8 layout, and explored zones and flight paths get the larger Mists of Pandaria size.
+
+**Players are told** in a "Welcome to Mists of Pandaria" letter. It says their talents were reset and that the realm cannot offer the new talents yet.
 
 # Getting started :1234:
 
@@ -158,7 +208,7 @@ The password is asked for, or read from `--password` or the `MANGOS_EVO_PASSWORD
 
 1. Point the new server's `CharacterDatabaseInfo` (in `mangosd.conf`) at the new database.
 2. All cores share one realm database, so accounts need no migration. Players do need to be allowed the new expansion. Pass `--realmd realmd --realm-id <id>` (or answer yes at the end of the interactive run). That raises `account.expansion` for everyone with a migrated character and refreshes the character counts in the realm list. `realmd` is backed up first.
-3. Log in with a few characters and check their bags, bank, mail, guild and titles (and on MaNGOS Two, the currency tab). In the mangosd log, look for "broken item", "unknown item" or "talent spell". Please report anything odd.
+3. Log in with a few characters and check their bags, bank, mail, guild and titles (and from MaNGOS Two on, the currency tab). In the mangosd log, look for "broken item", "unknown item" or "talent spell". Please report anything odd.
 
 # Highly experimental :test_tube:
 
@@ -175,19 +225,24 @@ lib/engine.py               schema-driven copy engine (tables both versions shar
 lib/migration/expansion.py  what every expansion step does: items, talents, letters, orphans, ...
 lib/migration/m0tom1.py     everything special about M0 to M1
 lib/migration/m1tom2.py     everything special about M1 to M2
+lib/migration/m2tom3.py     everything special about M2 to M3 (currencies, keyring, Cataclysm resets)
+lib/migration/m3tom4.py     everything special about M3 to M4, and what MaNGOS Four cannot load yet
 lib/formats/                packed data converters and per-core facts (each cites the core source file)
-lib/data/                   talent trees, removed spells and client item ids per core, built from the
-                            client DBC files by tools/build_game_data.py
+lib/data/                   talent trees, removed spells, client items, skills and currencies per core,
+                            built from the client DBC and DB2 files by tools/build_game_data.py
 ```
 
-To add the next step (e.g. `m2tom3.py`), subclass `ExpansionStep` and add a `Rule` only for tables that need more than what it already does. Every table that doesn't need one is copied automatically. Put the core's numbers in `lib/formats/versions.py` and the item converter in `lib/formats/item_data.py`, add the core's client data to `tools/build_game_data.py`, then register the step in `lib/migration/__init__.py`.
+To add a step, subclass `ExpansionStep` and add a `Rule` only for tables that need more than what it already does. Every table that doesn't need one is copied automatically. Put the core's numbers in `lib/formats/versions.py` and the item converter in `lib/formats/item_data.py`, add the core's client data to `tools/build_game_data.py`, then register the step in `lib/migration/__init__.py`.
 
 Run the tests with `pip install -r requirements-dev.txt` and `python -m pytest`. The end-to-end tests need a MySQL/MariaDB server and the official database repos. They create and drop their own `mevo_test_*` databases and never touch any others:
 
 ```bash
 MEVO_TEST_DB=1 MEVO_DB_REPO_0=path/to/mangoszero-database MEVO_DB_REPO_1=path/to/mangosone-database \
-    MEVO_DB_REPO_2=path/to/mangostwo-database python -m pytest
+    MEVO_DB_REPO_2=path/to/mangostwo-database MEVO_DB_REPO_3=path/to/mangosthree-database \
+    MEVO_DB_REPO_4=path/to/mangosfour-database python -m pytest
 ```
+
+A step's end-to-end test is skipped unless the database repos it needs are given. The world databases `mangos0` to `mangos4` must be installed (they are only read).
 
 # Support :computer:
 

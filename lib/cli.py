@@ -106,8 +106,8 @@ def _interactive_run(source: int) -> int:
             return 1
         use_existing = True
     backup = ui.confirm(f"Back up {source_db} first?", default=True)
-    keep_talents = ui.confirm("Keep the talents that still fit the new talent trees? (default: reset all talents, "
-                              "as Blizzard did)")
+    keep_talents = getattr(STEPS[source], "offers_keep_talents", False) and ui.confirm(
+        "Keep the talents that still fit the new talent trees? (default: reset all talents, as Blizzard did)")
     keep_items = ui.confirm(f"Keep items the new expansion removed, by adding them to {world_db}? (default: "
                             "remove them and mail their owners the sell price)")
 

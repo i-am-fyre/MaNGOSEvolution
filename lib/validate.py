@@ -89,6 +89,13 @@ def postflight(ctx, target_version: int, expected_orphans: Dict[str, int]) -> Li
         problems.append(Problem("error", f"{bad} items do not have {core.item_values} (item) or "
                                          f"{core.bag_values} (bag) values, e.g. guid {sample}"))
 
+    # no item may sit at an inventory slot the target core neither loads nor mails
+    lost = int(query(ctx.target, f"SELECT COUNT(*) FROM {ctx.dst('character_inventory')} "
+                                 "WHERE bag = 0 AND slot >= %s", (core.player_slot_end,))[0][0])
+    if lost:
+        problems.append(Problem("error", f"{lost} items are at an inventory slot {core.name} does not have "
+                                         f"({core.player_slot_end} or higher)"))
+
     # no new broken links between tables
     for relation in RELATIONS:
         name = relation[0]
