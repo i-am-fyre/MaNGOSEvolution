@@ -1,4 +1,6 @@
 .venv
 backup
 migrate
+reports
 __pycache__/
+.pytest_cache/
