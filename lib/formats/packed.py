@@ -47,3 +47,16 @@ def resize(text: Optional[str], size: int) -> Tuple[str, List[int]]:
     lost = [v for v in values[size:] if v]
     values = values[:size] + [0] * (size - len(values))
     return dump(values), lost
+
+
+def words_to_bytes(text: Optional[str], size: int) -> Tuple[str, List[int]]:
+    """Split 32-bit words into their bytes, lowest byte first, padded or cut to ``size`` values.
+
+    A bit mask kept as words (bit n in word n / 32) becomes the same mask kept as bytes (bit n
+    in byte n / 8), the way 4.x cores store characters.taximask.  Returns the new text and the
+    non-zero bytes that had to be cut off.
+    """
+    values = [(word >> shift) & 0xFF for word in parse(text) for shift in (0, 8, 16, 24)]
+    lost = [v for v in values[size:] if v]
+    values = values[:size] + [0] * (size - len(values))
+    return dump(values), lost

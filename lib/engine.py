@@ -47,6 +47,8 @@ class Rule:
     consumes: Dict[str, str] = field(default_factory=dict)
     #: columns whose contents the transform rewrites, with how (for the report)
     converts: Dict[str, str] = field(default_factory=dict)
+    #: source-only columns left out on purpose, with why (for the report)
+    drops: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -255,6 +257,8 @@ def migrate(step: Step, ctx: Context, plans: Sequence[TablePlan], log=print) -> 
         result.action = plan.action
         result.reason = result.reason or plan.reason
         result.columns_dropped = plan.dropped
+        if plan.rule:
+            result.columns_dropped_why = {c: why for c, why in plan.rule.drops.items() if c in plan.dropped}
         result.columns_defaulted = plan.defaulted
         if plan.rule:
             result.columns_changed = dict(plan.rule.converts)

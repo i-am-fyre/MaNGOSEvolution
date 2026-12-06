@@ -36,6 +36,7 @@ class TableResult:
     examples: Dict[str, list] = field(default_factory=dict)
     notes: Counter = field(default_factory=Counter)
     columns_dropped: List[str] = field(default_factory=list)
+    columns_dropped_why: Dict[str, str] = field(default_factory=dict)
     columns_defaulted: List[str] = field(default_factory=list)
     columns_changed: Dict[str, str] = field(default_factory=dict)
 
@@ -44,6 +45,7 @@ class TableResult:
             "action": self.action, "reason": self.reason, "read": self.read, "written": self.written,
             "added": self.added, "dropped": dict(self.dropped), "examples": self.examples,
             "notes": dict(self.notes), "columns_dropped": self.columns_dropped,
+            "columns_dropped_why": self.columns_dropped_why,
             "columns_defaulted": self.columns_defaulted, "columns_changed": self.columns_changed,
         }
 
@@ -132,7 +134,9 @@ class Report:
                 if t.columns_changed:
                     parts.append("converted: " + ", ".join(f"`{c}` ({how})" for c, how in t.columns_changed.items()))
                 if t.columns_dropped:
-                    parts.append("not in the new core: " + ", ".join(f"`{c}`" for c in t.columns_dropped))
+                    parts.append("not in the new core: " + ", ".join(
+                        f"`{c}`" + (f" ({t.columns_dropped_why[c]})" if c in t.columns_dropped_why else "")
+                        for c in t.columns_dropped))
                 if t.columns_defaulted:
                     parts.append("new, left at default: " + ", ".join(f"`{c}`" for c in t.columns_defaulted))
                 lines.append(f"- `{name}`: " + "; ".join(parts))

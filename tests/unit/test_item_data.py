@@ -131,3 +131,72 @@ def test_m1_bag_keeps_its_size():
 def test_m1_wrong_length_is_refused():
     with pytest.raises(item_data.ItemDataError):
         item_data.convert_m1_to_m2([0] * 48)
+
+
+def m2_values(bag=False, random_property=0):
+    values = [0] * (item_data.M2_BAG_VALUES if bag else item_data.M2_ITEM_VALUES)
+    values[0], values[1], values[2], values[3], values[4], values[5] = 77, 0x40000000, 7 if bag else 3, 9800, 1065353216, 0
+    values[6], values[8], values[14], values[21] = 5, 5, 3, 1                      # owner, contained, stack, flags
+    values[22:25] = [1900, 0, 0]                                                   # permanent enchant
+    values[58], values[59], values[60], values[61], values[62] = 99, random_property % (1 << 32), 30, 40, 7
+    if bag:
+        values[64] = 16
+    return values
+
+
+def test_m2_item_gets_the_cataclysm_header_and_offsets():
+    new, notes = item_data.convert_m2_to_m3(m2_values())
+    assert len(new) == item_data.M3_ITEM_VALUES == 74 and notes == []
+    assert new[:8] == [77, 0x40000000, 0, 0, 3, 9800, 1065353216, 0]            # OBJECT_FIELD_DATA is new
+    assert new[8] == 5 and new[10] == 5 and new[16] == 3 and new[23] == 1         # owner, contained, stack, flags
+    assert enchant(new, 0, item_data.M3_ENCHANT_START) == [1900, 0, 0]
+    assert new[69:74] == [99, 0, 30, 40, 7]                                       # seed .. create played time
+
+
+def test_random_properties_go_where_mangos_three_puts_them():
+    bear = m2_values(random_property=5)
+    for slot, enchant_id in ((9, 101), (10, 102), (11, 103)):
+        bear[22 + slot * 3] = enchant_id
+    new, _ = item_data.convert_m2_to_m3(bear)
+    assert [new[24 + slot * 3] for slot in (11, 12, 13)] == [101, 102, 103]
+    suffix = m2_values(random_property=-63)
+    for slot, enchant_id in ((7, 201), (8, 202), (9, 203)):
+        suffix[22 + slot * 3] = enchant_id
+    new, _ = item_data.convert_m2_to_m3(suffix)
+    assert [new[24 + slot * 3] for slot in (10, 11, 12)] == [201, 202, 203]
+    assert item_data.signed(new[70]) == -63
+
+
+def test_m2_bag_keeps_its_size():
+    new, _ = item_data.convert_m2_to_m3(m2_values(bag=True))
+    assert len(new) == item_data.M3_BAG_VALUES == 148 and new[74] == 16 and new[4] == 7
+
+
+def test_m3_item_gets_the_mop_layout():
+    m3, _ = item_data.convert_m2_to_m3(m2_values())
+    new, notes = item_data.convert_m3_to_m4(m3)
+    assert len(new) == item_data.M4_ITEM_VALUES == 69 and notes == []
+    assert new[:8] == [77, 0x40000000, 0, 0, 3, 9800, 0, 1065353216]            # DYNAMICFLAGS before SCALE_X
+    assert new[8] == 5 and new[16] == 3 and new[23] == 1
+    assert new[63:69] == [99, 0, 30, 40, 7, 0]                                    # ... and MODIFIERS_MASK
+
+
+def test_mop_has_no_room_for_enchantment_slot_13():
+    m3 = [0] * item_data.M3_ITEM_VALUES
+    m3[24 + 12 * 3], m3[24 + 13 * 3], m3[70] = 102, 103, 5
+    new, notes = item_data.convert_m3_to_m4(m3)
+    assert new[24 + 12 * 3] == 102 and new[64] == 5                              # slot 12 and the property id
+    assert notes and "13 slots" in notes[0]
+
+
+def test_m3_bag_puts_the_slot_count_after_the_slots():
+    m3, _ = item_data.convert_m2_to_m3(m2_values(bag=True))
+    new, _ = item_data.convert_m3_to_m4(m3)
+    assert len(new) == item_data.M4_BAG_VALUES == 142 and new[141] == 16 and all(v == 0 for v in new[69:141])
+
+
+def test_m2_and_m3_wrong_lengths_are_refused():
+    with pytest.raises(item_data.ItemDataError):
+        item_data.convert_m2_to_m3([0] * 60)
+    with pytest.raises(item_data.ItemDataError):
+        item_data.convert_m3_to_m4([0] * 64)

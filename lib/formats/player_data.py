@@ -114,6 +114,13 @@ class TalentTrees:
         #: talent rank spell or spell a talent teaches -> trainer ranks that need the talent
         self.higher_ranks: Dict[int, Tuple[int, ...]] = {
             int(s): tuple(v) for s, v in data.get("higher_ranks", {}).items()}
+        #: every rank spell of the hunter pet talent trees (WotLK and later)
+        self.pet_talents: FrozenSet[int] = frozenset(data.get("pet_talents", ()))
+
+    @staticmethod
+    def exists(core_version: int) -> bool:
+        """Whether the core has talent data (MaNGOS Four loads no talents)."""
+        return str(core_version) in _data("talent_trees.json")["versions"]
 
     def followers(self, spell: int) -> Set[int]:
         """Spells a character has only because of the talent rank ``spell``: the spells it
@@ -243,3 +250,31 @@ def client_items(core_version: int) -> IdRanges:
     if ranges is None:
         raise KeyError(f"no client item data for core {core_version}")
     return IdRanges(ranges)
+
+
+#: CurrencyTypes.dbc flag: the core stores the amount in hundredths (CURRENCY_PRECISION 100)
+CURRENCY_FLAG_HAS_PRECISION = 0x08
+CURRENCY_PRECISION = 100
+
+
+@dataclass(frozen=True)
+class Currency:
+    id: int
+    name: str
+    total_cap: int          # in the stored unit (hundredths for currencies with precision); 0: none
+    week_cap: int
+    flags: int
+
+    @property
+    def precision(self) -> int:
+        """Stored units per point."""
+        return CURRENCY_PRECISION if self.flags & CURRENCY_FLAG_HAS_PRECISION else 1
+
+
+def client_currencies(core_version: int) -> Dict[int, Currency]:
+    """The currencies of a core's client (CurrencyTypes.dbc, 4.3.4 and later)."""
+    data = _data("client_currencies.json")["versions"].get(str(core_version))
+    if data is None:
+        raise KeyError(f"no currency data for core {core_version}")
+    return {int(cid): Currency(int(cid), name, int(cap), int(week), int(flags))
+            for cid, (name, cap, week, flags) in data.items()}

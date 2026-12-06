@@ -150,3 +150,15 @@ def test_spell_changes_tbc_to_wotlk():
     assert changes.merged_ranks[9578] == 586                                    # Fade
     assert 12807 in changes.removed                                             # Improved Disarm rank 3
     assert 1044 in changes.renamed                                              # Blessing -> Hand of Freedom
+
+
+def test_cataclysm_and_mop_data():
+    assert player_data.TalentTrees.exists(3) and not player_data.TalentTrees.exists(4)
+    cata = player_data.TalentTrees(3)
+    assert 19596 in cata.pet_talents and 12294 not in cata.rank_of             # Mortal Strike: no talent in 4.3.4
+    assert player_data.spell_changes(2, 3).merged_ranks[21551] == 12294           # only rank 1 remains
+    assert 633 not in player_data.client_skills(3)                                # Lockpicking
+    honor = player_data.client_currencies(3)[392]
+    assert honor.precision == 100 and honor.total_cap == 400000
+    assert player_data.client_currencies(3)[241].precision == 1                   # Champion's Seal
+    assert player_data.client_currencies(4)[81].name == "Epicurean's Award"
